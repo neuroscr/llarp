@@ -2,7 +2,9 @@
 #include <llarp/handlers/exit.hpp>
 
 #include <llarp/dns/dns.hpp>
+#include <llarp/exit/policy.hpp>
 #include <llarp/net/net.hpp>
+#include <llarp/net/traffic_policy.hpp>
 #include <llarp/path/path_context.hpp>
 #include <llarp/router/abstractrouter.hpp>
 #include <llarp/util/str.hpp>
@@ -21,6 +23,7 @@ namespace llarp::handlers
       : m_Router(r), m_Name(std::move(name))
   {
     m_ShouldInitTun = true;
+    m_PermitExit = false;
   }
 
   ExitEndpoint::~ExitEndpoint()
@@ -743,9 +746,80 @@ namespace llarp::handlers
     return remote;
   }
 
+  namespace
+  {
+    bool
+    PolicyMatches(const exit::Policy& policy, const net::IPPacket& pkt)
+    {
+      if (policy.proto != 0 and policy.proto != pkt.protocol())
+        return false;
+      if (policy.port == 0)
+        return true;
+      const auto port = pkt.DstPort();
+      return port and net::ToHost(*port).h == policy.port;
+    }
+
+    bool
+    PoliciesAllow(
+        const net::IPPacket& pkt,
+        const std::vector<exit::Policy>& blacklist,
+        const std::vector<exit::Policy>& whitelist)
+    {
+      for (const auto& policy : blacklist)
+      {
+        if (PolicyMatches(policy, pkt))
+          return false;
+      }
+      if (whitelist.empty())
+        return true;
+      for (const auto& policy : whitelist)
+      {
+        if (PolicyMatches(policy, pkt))
+          return true;
+      }
+      return false;
+    }
+  }  // namespace
+
   bool
   ExitEndpoint::QueueOutboundTraffic(net::IPPacket pkt)
   {
+    if (pkt.empty())
+      return false;
+
+    net::ipv6addr_t dst{};
+    if (pkt.IsV6())
+      dst = pkt.dstv6();
+    else if (pkt.IsV4())
+      dst = pkt.dst4to6();
+    else
+      return false;
+
+    if (m_Router->Net().IsBogonIP(dst) and not m_OurRange.Contains(dst))
+    {
+      log::warning(logcat, "{} dropping exit packet to bogon destination", Name());
+      return false;
+    }
+    if (m_LocalTrafficPolicy and not m_LocalTrafficPolicy->AllowsTraffic(pkt))
+      return false;
+
+    PubKey pk{};
+    if (auto itr = m_IPToKey.find(pkt.srcv6()); itr != m_IPToKey.end())
+      pk = itr->second;
+    else if (pkt.IsV4())
+    {
+      if (auto v4 = m_IPToKey.find(pkt.src4to6()); v4 != m_IPToKey.end())
+        pk = v4->second;
+    }
+    const auto* blacklist = m_ExitBlacklist.contains(pk) ? &m_ExitBlacklist[pk] : nullptr;
+    const auto* whitelist = m_ExitWhitelist.contains(pk) ? &m_ExitWhitelist[pk] : nullptr;
+    static const std::vector<exit::Policy> empty;
+    if (not PoliciesAllow(pkt, blacklist ? *blacklist : empty, whitelist ? *whitelist : empty))
+    {
+      log::debug(logcat, "{} dropping exit packet blocked by client policy", Name());
+      return false;
+    }
+
     return m_NetIf && m_NetIf->WritePacket(std::move(pkt));
   }
 
@@ -756,6 +830,8 @@ namespace llarp::handlers
     net::ipv6addr_t ip = m_KeyToIP[pk];
     m_KeyToIP.erase(pk);
     m_IPToKey.erase(ip);
+    m_ExitBlacklist.erase(pk);
+    m_ExitWhitelist.erase(pk);
     for (auto [exit_itr, end] = m_ActiveExits.equal_range(pk); exit_itr != end;)
       exit_itr = m_ActiveExits.erase(exit_itr);
   }
@@ -777,6 +853,15 @@ namespace llarp::handlers
   {
     net::IPPacket pkt{buf};
     if (pkt.empty())
+      return false;
+    net::ipv6addr_t dst{};
+    if (pkt.IsV6())
+      dst = pkt.dstv6();
+    else if (pkt.IsV4())
+      dst = pkt.dst4to6();
+    else
+      return false;
+    if (m_Router->Net().IsBogonIP(dst) and not m_OurRange.Contains(dst))
       return false;
     // rewrite ip
     if (m_UseV6)
@@ -839,6 +924,8 @@ namespace llarp::handlers
      */
 
     m_DNSConf = dnsConfig;
+    m_PermitExit = networkConfig.m_AllowExit;
+    m_LocalTrafficPolicy = networkConfig.m_TrafficPolicy;
 
     if (networkConfig.m_endpointType == "null")
     {
@@ -930,7 +1017,12 @@ namespace llarp::handlers
   }
 
   bool
-  ExitEndpoint::AllocateNewExit(const PubKey pk, const PathID_t& path, bool wantInternet)
+  ExitEndpoint::AllocateNewExit(
+      const PubKey pk,
+      const PathID_t& path,
+      bool wantInternet,
+      std::vector<exit::Policy> blacklist,
+      std::vector<exit::Policy> whitelist)
   {
     if (wantInternet && !m_PermitExit)
       return false;
@@ -949,6 +1041,8 @@ namespace llarp::handlers
         pk, std::make_unique<exit::Endpoint>(pk, handler, !wantInternet, ip, this));
 
     m_Paths[path] = pk;
+    m_ExitBlacklist[pk] = std::move(blacklist);
+    m_ExitWhitelist[pk] = std::move(whitelist);
 
     return HasLocalMappedAddrFor(pk);
   }
