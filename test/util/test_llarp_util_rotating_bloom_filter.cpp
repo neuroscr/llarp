@@ -141,3 +141,20 @@ TEST_CASE("RotatingBloomFilter detects duplicates and decays across rotations", 
     REQUIRE(false_positives <= 2);
   }
 }
+
+TEST_CASE("independent RotatingBloomFilters do not share rotation", "[bloom-filter]")
+{
+  RotatingBloomFilter a{10s, 64, 4, 5};
+  RotatingBloomFilter b{10s, 64, 4, 5};
+  const auto t = 100s;
+  const auto keep1 = SplitMix64(1);
+  const auto keep2 = SplitMix64(2);
+  REQUIRE(b.Insert(keep1, keep2, t));
+
+  for (uint64_t i = 0; i < 6; ++i)
+    REQUIRE(a.Insert(SplitMix64(i * 2 + 10), SplitMix64(i * 2 + 11), t));
+
+  // Filter A rotated from its own burst; filter B still remembers its item.
+  REQUIRE(b.Contains(keep1, keep2));
+  REQUIRE_FALSE(b.Insert(keep1, keep2, t));
+}

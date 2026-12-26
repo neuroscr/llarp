@@ -187,15 +187,14 @@ namespace llarp::path
   {
     util::SetThreadName("llarp-down");
     auto& queue = *m_DownstreamShards[shard_idx];
-    auto& replay_filter = *m_DownstreamReplayFilters[shard_idx];
-    auto process = [this, &replay_filter](auto& item, llarp_time_t now) -> bool {
+    auto process = [this](auto& item, llarp_time_t now) -> bool {
       auto& ev = item.second;
       auto transit_hop_ptr = item.first.lock();
       if (not transit_hop_ptr)
         return false;
       const auto [h1, h2] =
           HashTransitNonce(transit_hop_ptr->pathKey, transit_hop_ptr->info.rxID, ev.second);
-      if (not replay_filter.Insert(h1, h2, now))
+      if (not transit_hop_ptr->m_DownstreamReplayFilter.Insert(h1, h2, now))
       {
         log::debug(logcat, "dropping replayed downstream packet on {}", transit_hop_ptr->info);
         return false;
@@ -233,15 +232,14 @@ namespace llarp::path
   {
     util::SetThreadName("llarp-up");
     auto& queue = *m_UpstreamShards[shard_idx];
-    auto& replay_filter = *m_UpstreamReplayFilters[shard_idx];
-    auto process = [this, &replay_filter](auto& item, llarp_time_t now) -> bool {
+    auto process = [this](auto& item, llarp_time_t now) -> bool {
       auto transit_hop_ptr = item.first.lock();
       if (not transit_hop_ptr)
         return false;
       auto& ev = item.second;
       const auto [h1, h2] =
           HashTransitNonce(transit_hop_ptr->pathKey, transit_hop_ptr->info.txID, ev.second);
-      if (not replay_filter.Insert(h1, h2, now))
+      if (not transit_hop_ptr->m_UpstreamReplayFilter.Insert(h1, h2, now))
       {
         log::debug(logcat, "dropping replayed upstream packet on {}", transit_hop_ptr->info);
         return false;
@@ -441,22 +439,12 @@ namespace llarp::path
       downstream_threads = 1;
 
     m_UpstreamShards.reserve(upstream_threads);
-    m_UpstreamReplayFilters.reserve(upstream_threads);
     for (size_t i = 0; i < upstream_threads; ++i)
-    {
       m_UpstreamShards.emplace_back(std::make_unique<SubmitQueue_t>(queue_length));
-      m_UpstreamReplayFilters.emplace_back(
-          std::make_unique<ReplayFilter_t>(replay_rotate_interval));
-    }
 
     m_DownstreamShards.reserve(downstream_threads);
-    m_DownstreamReplayFilters.reserve(downstream_threads);
     for (size_t i = 0; i < downstream_threads; ++i)
-    {
       m_DownstreamShards.emplace_back(std::make_unique<SubmitQueue_t>(queue_length));
-      m_DownstreamReplayFilters.emplace_back(
-          std::make_unique<ReplayFilter_t>(replay_rotate_interval));
-    }
 
     m_NumUpstreamShards.store(m_UpstreamShards.size(), std::memory_order_release);
     m_NumDownstreamShards.store(m_DownstreamShards.size(), std::memory_order_release);

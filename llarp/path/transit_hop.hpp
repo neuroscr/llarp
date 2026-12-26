@@ -62,17 +62,12 @@ namespace llarp::path
     using Hop_ptr = std::weak_ptr<TransitHop>;
     using Traffic_t = IHopHandler::TrafficEvent_t;
     using SubmitQueue_t = thread::Queue<std::pair<Hop_ptr, Traffic_t>>;
-    using ReplayFilter_t = util::RotatingBloomFilter;
-
     static constexpr size_t queue_length = 2048;
-    static constexpr llarp_time_t replay_rotate_interval = 10s;
 
     thread::Queue<std::pair<Hop_ptr, RelayUpstreamMessage>> m_UpstreamGather;
     thread::Queue<std::pair<Hop_ptr, RelayDownstreamMessage>> m_DownstreamGather;
     std::vector<std::unique_ptr<SubmitQueue_t>> m_UpstreamShards;
     std::vector<std::unique_ptr<SubmitQueue_t>> m_DownstreamShards;
-    std::vector<std::unique_ptr<ReplayFilter_t>> m_UpstreamReplayFilters;
-    std::vector<std::unique_ptr<ReplayFilter_t>> m_DownstreamReplayFilters;
     std::vector<std::jthread> m_Threads;
     std::atomic<size_t> m_NumUpstreamShards{0};
     std::atomic<size_t> m_NumDownstreamShards{0};
@@ -124,6 +119,20 @@ namespace llarp::path
     TransitHopInfo info{};
     SharedSecret pathKey{};
     ShortHash nonceXOR{};
+    /// Per-hop replay filters so one high-rate path cannot rotate another hop's window.
+    static constexpr llarp_time_t replay_rotate_interval = 10s;
+    static constexpr size_t replay_num_words = 512;
+    static constexpr size_t replay_max_items = 2'000;
+    util::RotatingBloomFilter m_UpstreamReplayFilter{
+        replay_rotate_interval,
+        replay_num_words,
+        util::RotatingBloomFilter::DefaultNumHashes,
+        replay_max_items};
+    util::RotatingBloomFilter m_DownstreamReplayFilter{
+        replay_rotate_interval,
+        replay_num_words,
+        util::RotatingBloomFilter::DefaultNumHashes,
+        replay_max_items};
     llarp_time_t started = 0s;
     // 10 minutes default
     llarp_time_t lifetime = default_lifetime;
