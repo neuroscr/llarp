@@ -672,6 +672,12 @@ namespace llarp::path
     }
   }
 
+  llarp_time_t
+  Path::ReplayWindow() const
+  {
+    return m_UpstreamReplayFilter.DecayInterval();
+  }
+
   void
   Path::DecayFilters(llarp_time_t now)
   {

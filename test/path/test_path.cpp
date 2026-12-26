@@ -33,6 +33,13 @@ MakePath(std::vector< char > hops)
       pathHops, std::weak_ptr<llarp::path::PathSet>{}, 0, "test", actor);
 }
 
+TEST_CASE("owned path replay window covers the path lifetime", "[path]")
+{
+  auto path = MakePath({'a', 'b', 'c', 'd'});
+  REQUIRE(path->ReplayWindow() == llarp::path::replay_window);
+  REQUIRE(path->ReplayWindow() == llarp::path::default_lifetime);
+}
+
 TEST_CASE("UniqueEndpointSet_t has unique endpoints", "[path]")
 {
   Set_t set;

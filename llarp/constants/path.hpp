@@ -16,6 +16,8 @@ namespace llarp::path
   constexpr std::size_t pad_size = 128;
   /// default path lifetime in ms
   constexpr std::chrono::milliseconds default_lifetime = 20min;
+  /// owned-path replay filters must cover the full path lifetime
+  constexpr std::chrono::milliseconds replay_window = default_lifetime;
   /// minimum into lifetime we will advertise
   constexpr std::chrono::milliseconds min_intro_lifetime = default_lifetime / 2;
   /// number of slices of path lifetime to spread intros out via

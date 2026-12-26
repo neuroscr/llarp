@@ -217,6 +217,9 @@ namespace llarp::path
     llarp_time_t
     ExpireTime() const;
 
+    llarp_time_t
+    ReplayWindow() const;
+
     bool
     ExpiresSoon(llarp_time_t now, llarp_time_t dlt = 5s) const override;
 
@@ -376,8 +379,8 @@ namespace llarp::path
     runtime::Actor& m_Actor;
     std::deque<std::vector<RelayDownstreamMessage>> m_PendingDownstreamChunks;
     bool m_DrainingDownstream{false};
-    util::DecayingHashSet<TunnelNonce> m_UpstreamReplayFilter;
-    util::DecayingHashSet<TunnelNonce> m_DownstreamReplayFilter;
+    util::DecayingHashSet<TunnelNonce> m_UpstreamReplayFilter{replay_window};
+    util::DecayingHashSet<TunnelNonce> m_DownstreamReplayFilter{replay_window};
 
     runtime::Task<void>
     DrainDownstreamChunks(AbstractRouter* r);
