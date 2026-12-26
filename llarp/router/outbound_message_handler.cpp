@@ -188,11 +188,22 @@ namespace llarp
     }
 
     bool shouldCreateSession = false;
+    bool all_queued = true;
     {
       util::Lock l{_mutex};
       auto [queue_itr, is_new] = pendingSessionMessageQueues.emplace(remote, MessageQueue());
       for (auto& ent : entries)
+      {
+        if (queue_itr->second.size() >= MAX_PENDING_SESSION_QUEUE_SIZE)
+        {
+          if (ent.waiter)
+            ent.waiter->Resolve(SendStatus::Congestion);
+          m_queueStats.dropped++;
+          all_queued = false;
+          continue;
+        }
         queue_itr->second.push(std::move(ent));
+      }
       shouldCreateSession = is_new;
     }
 
@@ -200,7 +211,7 @@ namespace llarp
     {
       actor().dispatch([this, remote] { return QueueSessionCreation(remote); });
     }
-    co_return true;
+    co_return all_queued;
   }
 
   runtime::Task<SendStatus>
@@ -273,7 +284,14 @@ namespace llarp
 
           // create queue for <remote> if it doesn't exist, and get iterator
           auto [queue_itr, is_new] = self.pendingSessionMessageQueues.emplace(dst, MessageQueue());
-          queue_itr->second.push(std::move(ent));
+          if (queue_itr->second.size() >= MAX_PENDING_SESSION_QUEUE_SIZE)
+          {
+            if (ent.waiter)
+              ent.waiter->Resolve(SendStatus::Congestion);
+            self.m_queueStats.dropped++;
+          }
+          else
+            queue_itr->second.push(std::move(ent));
 
           shouldCreateSession = is_new;
         }
@@ -638,7 +656,7 @@ namespace llarp
 
     MessageQueue& path_queue = queue_itr->second;
 
-    if (path_queue.size() < MAX_PATH_QUEUE_SIZE || entry.pathid.IsZero())
+    if (path_queue.size() < MAX_PATH_QUEUE_SIZE)
     {
       if (entry.enqueuedAt == util::CoDelState::TimePoint{})
         entry.enqueuedAt = util::CoDelState::Clock::now();
@@ -690,7 +708,7 @@ namespace llarp
 
     // send routing messages first priority
     auto& routing_mq = outboundMessageQueues[zeroID];
-    while (not routing_mq.empty())
+    for (size_t sent = 0; sent < MAX_ROUTING_MESSAGES_PER_TICK and not routing_mq.empty(); ++sent)
     {
       auto entry = std::move(const_cast<MessageQueueEntry&>(routing_mq.top()));
       routing_mq.pop();
@@ -888,7 +906,7 @@ namespace llarp
       });
     }
 
-    return has_more;
+    return has_more or not outboundMessageQueues[zeroID].empty();
   }
 
   void
